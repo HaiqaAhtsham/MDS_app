@@ -37,6 +37,7 @@ class Hit:
     h: float
     score: float
     label: str = "ATM"  # marker type: ATM or APM
+    ref: str = ""  # matched reference picture / model class name ("identification")
 
 
 @dataclass
@@ -163,7 +164,7 @@ class TemplateDetector:
                         top = np.argsort(res[ys, xs])[-self.MAX_PEAKS:]
                         ys, xs = ys[top], xs[top]
                     for y, x in zip(ys, xs):
-                        hit = Hit((x + tw / 2) / work, (y + th / 2) / work, tw / work, th / work, float(res[y, x]), label)
+                        hit = Hit((x + tw / 2) / work, (y + th / 2) / work, tw / work, th / work, float(res[y, x]), label, name)
                         candidates.append((hit, tpl, name))
         # Fine pass on the strongest, non-overlapping candidates.
         candidates.sort(key=lambda c: -c[0].score)
@@ -197,7 +198,7 @@ class TemplateDetector:
                 _, mx, _, loc = cv2.minMaxLoc(res)
                 if mx > best.score:
                     th, tw = tr.shape
-                    best = Hit(x0 + loc[0] + tw / 2, y0 + loc[1] + th / 2, tw, th, float(mx), cand.label)
+                    best = Hit(x0 + loc[0] + tw / 2, y0 + loc[1] + th / 2, tw, th, float(mx), cand.label, name)
         self._note_best(best.score, max(best.w, best.h), name, best.x, best.y, best.w, best.h)
         return best
 
@@ -220,7 +221,7 @@ class YoloDetector:
         for r in self.model.predict(frame, conf=min(threshold, 0.5), verbose=False):
             for box, conf, cls in zip(r.boxes.xywh.tolist(), r.boxes.conf.tolist(), r.boxes.cls.tolist()):
                 name = str(r.names.get(int(cls), "")).upper()  # a model trained with ATM/APM classes
-                hits.append(Hit(box[0], box[1], box[2], box[3], float(conf), name if name in ("ATM", "APM") else label))
+                hits.append(Hit(box[0], box[1], box[2], box[3], float(conf), name if name in ("ATM", "APM") else label, name))
         return hits
 
 
@@ -265,12 +266,13 @@ class Cluster:
     hits: int = 1
     crop: np.ndarray | None = field(default=None, repr=False)
     label: str = "object"
+    ref: str = ""  # matched reference picture / model class name ("identification")
 
 
-def cluster(points: list[tuple[float, float, float, np.ndarray | None, str]], radius_m: float) -> list[Cluster]:
-    """Greedy merge of (lat, lng, score, crop, label) points closer than radius_m."""
+def cluster(points: list[tuple[float, float, float, np.ndarray | None, str, str]], radius_m: float) -> list[Cluster]:
+    """Greedy merge of (lat, lng, score, crop, label, ref) points closer than radius_m."""
     out: list[Cluster] = []
-    for lat, lng, score, crop, label in sorted(points, key=lambda p: -p[2]):
+    for lat, lng, score, crop, label, ref in sorted(points, key=lambda p: -p[2]):
         for c in out:
             if haversine(lat, lng, c.lat, c.lng) <= radius_m:
                 n = c.hits
@@ -279,7 +281,7 @@ def cluster(points: list[tuple[float, float, float, np.ndarray | None, str]], ra
                 c.hits += 1
                 break
         else:
-            out.append(Cluster(lat, lng, score, 1, crop, label))
+            out.append(Cluster(lat, lng, score, 1, crop, label, ref))
     return out
 
 
@@ -314,6 +316,7 @@ def _save_crop(frame: np.ndarray, x: float, y: float, w: float, h: float) -> str
 
 
 def run_job(job_id: str, video: Path, srt_path: Path | None, opts: Options, user_id: int | None) -> None:
+    job_start = time.time()
     try:
         _update_job(job_id, status="running", message="Loading detector")
         detector = load_detector()
@@ -341,6 +344,7 @@ def run_job(job_id: str, video: Path, srt_path: Path | None, opts: Options, user
         step = max(1, int(round(fps * opts.sample_every_s)))
         stats = {"read": 0, "checked": 0, "no_alt": 0, "best": None}
         points = []
+        coverage = []
         n_hits = 0
         idx = 0
         while True:
@@ -352,7 +356,7 @@ def run_job(job_id: str, video: Path, srt_path: Path | None, opts: Options, user
                 if not ok:
                     break
                 stats["read"] += 1
-                n_hits += _process_frame(frame, idx / fps, fixes, detector, opts, points, stats)
+                n_hits += _process_frame(frame, idx / fps, fixes, detector, opts, points, stats, coverage)
                 if frames:
                     _update_job(job_id, progress=min(0.99, idx / frames), detections=n_hits,
                                 message=f"Frame {idx}/{frames}")
@@ -372,9 +376,13 @@ def run_job(job_id: str, video: Path, srt_path: Path | None, opts: Options, user
             )
 
         clusters = [c for c in cluster(points, opts.merge_radius_m) if c.hits >= opts.min_hits]
-        saved = save_markers(clusters, source=video.name, user_id=user_id)
+        result = save_markers(clusters, source=video.name, user_id=user_id)
+        saved = result["saved"]
+        comparison = compare_with_history(job_id, video.name, job_start, coverage, clusters)
         best = stats["best"]
         fields = {"frames_checked": stats["checked"], "frames_skipped": stats["no_alt"]}
+        if comparison:
+            fields["comparison_id"] = comparison["comparison_id"]
         if best:
             fields.update(best_score=round(best["score"], 3), best_time=round(best["t"], 1),
                           best_size_px=best["size_px"], best_crop=best["crop"])
@@ -389,13 +397,18 @@ def run_job(job_id: str, video: Path, srt_path: Path | None, opts: Options, user
                    f"{' and Min. frames to 1' if opts.min_hits > 1 else ''}.{skipped}")
         else:
             msg = f"No objects found in {stats['checked']} frame(s).{skipped}"
+        if comparison:
+            msg += (f" Compared against {comparison['considered']} previously recorded mine(s) in this flight's "
+                    f"coverage: {comparison['still_visible']} still visible, {comparison['no_longer_present']} "
+                    "no longer present.")
         _update_job(job_id, status="done", progress=1.0, detections=n_hits, markers=saved, message=msg, **fields)
     except Exception as e:
         log.exception("Detection job %s failed", job_id)
         _update_job(job_id, status="error", message=str(e))
 
 
-def _process_frame(frame, t, fixes, detector, opts: Options, points: list, stats: dict | None = None) -> int:
+def _process_frame(frame, t, fixes, detector, opts: Options, points: list, stats: dict | None = None,
+                    coverage: list | None = None) -> int:
     stats = stats if stats is not None else {"read": 0, "checked": 0, "no_alt": 0, "best": None}
     if fixes:
         fix = srt.fix_at(fixes, t)
@@ -415,6 +428,13 @@ def _process_frame(frame, t, fixes, detector, opts: Options, points: list, stats
         frame = cv2.resize(frame, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
         h, w = frame.shape[:2]
 
+    if coverage is not None:
+        # Ground footprint radius under this frame, for later comparison
+        # against mines recorded on a previous flight: how much of this
+        # frame's view actually covered a given spot.
+        footprint_radius_m = metres_per_pixel(alt, opts.hfov_deg, w) * min(w, h) / 2
+        coverage.append((lat, lng, footprint_radius_m))
+
     expected_px = None
     if opts.object_size_m:
         expected_px = opts.object_size_m / metres_per_pixel(alt, opts.hfov_deg, w)
@@ -429,23 +449,159 @@ def _process_frame(frame, t, fixes, detector, opts: Options, points: list, stats
         pad = max(hit.w, hit.h)
         x0, y0 = int(max(0, hit.x - pad)), int(max(0, hit.y - pad))
         crop = frame[y0:int(hit.y + pad), x0:int(hit.x + pad)].copy()
-        points.append((hlat, hlng, hit.score, crop, hit.label))
+        points.append((hlat, hlng, hit.score, crop, hit.label, hit.ref))
     return len(hits)
 
 
-def save_markers(clusters: list[Cluster], source: str, user_id: int | None) -> int:
+MINE_MATCH_RADIUS_M = 6.0  # a cluster this close to an already-known mine is treated as the same mine
+
+
+def _next_category(c, label: str) -> str:
+    """Numbered per label across the whole system's history, e.g. ATM-1, ATM-2, APM-1."""
+    key = f"mine_seq_{label}"
+    row = c.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    n = int(row["value"]) + 1 if row else 1
+    c.execute("INSERT INTO settings VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, str(n)))
+    return f"{label}-{n}"
+
+
+def _find_known_mine(c, lat: float, lng: float) -> dict | None:
+    """An existing mine report near (lat, lng) that isn't already confirmed
+    self-destructed, i.e. the same physical mine re-detected by a later
+    flight rather than a new one."""
+    rows = c.execute("SELECT * FROM mine_reports WHERE status != 'self_destructed'").fetchall()
+    best = min((dict(r) for r in rows), key=lambda m: haversine(lat, lng, m["lat"], m["lng"]), default=None)
+    if best and haversine(lat, lng, best["lat"], best["lng"]) <= MINE_MATCH_RADIUS_M:
+        return best
+    return None
+
+
+def save_markers(clusters: list[Cluster], source: str, user_id: int | None) -> dict:
+    """Insert a live map marker (expires at the self-destruct time) for each
+    cluster. A cluster that matches an already-known mine updates that
+    mine's permanent report (one record per physical mine, however many
+    flights re-detect it); otherwise a new report is created with its own
+    serial number and category."""
     sd_hours = float(db.get_setting("sd_hours", str(config.DEFAULT_SD_HOURS)))
     now = time.time()
+    reports = []
     with db.tx() as c:
         for cl in clusters:
             crop_name = None
             if cl.crop is not None and cl.crop.size:
                 crop_name = f"{uuid.uuid4().hex[:16]}.jpg"
                 cv2.imwrite(str(config.CROP_DIR / crop_name), cl.crop)
-            c.execute(
+            cur = c.execute(
                 """INSERT INTO markers (lat, lng, label, score, hits, source, crop, created_at, expires_at, created_by)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (cl.lat, cl.lng, cl.label, round(cl.score, 3), cl.hits, source, crop_name,
                  now, now + sd_hours * 3600, user_id),
             )
-    return len(clusters)
+            marker_id = cur.lastrowid
+
+            known = _find_known_mine(c, cl.lat, cl.lng)
+            if known:
+                c.execute(
+                    """UPDATE mine_reports SET lat = ?, lng = ?, score = ?, hits = ?, source = ?, crop = ?,
+                       marker_id = ?, last_confirmed_at = ?, last_checked_at = ?, status = 'active' WHERE id = ?""",
+                    (cl.lat, cl.lng, round(cl.score, 3), cl.hits, source, crop_name, marker_id, now, now, known["id"]),
+                )
+                reports.append({**known, "lat": cl.lat, "lng": cl.lng, "score": round(cl.score, 3)})
+                continue
+
+            serial = f"MDS-{uuid.uuid4().hex[:8].upper()}"
+            category = _next_category(c, cl.label)
+            self_destruct_at = now + sd_hours * 3600
+            cur = c.execute(
+                """INSERT INTO mine_reports (serial, category, label, identification, lat, lng, score, hits,
+                   source, crop, created_at, self_destruct_at, last_confirmed_at, last_checked_at,
+                   marker_id, status, created_by)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)""",
+                (serial, category, cl.label, cl.ref, cl.lat, cl.lng, round(cl.score, 3), cl.hits,
+                 source, crop_name, now, self_destruct_at, now, now, marker_id, user_id),
+            )
+            reports.append({
+                "id": cur.lastrowid, "serial": serial, "category": category, "label": cl.label,
+                "identification": cl.ref, "lat": cl.lat, "lng": cl.lng, "self_destruct_at": self_destruct_at,
+            })
+    return {"saved": len(clusters), "reports": reports}
+
+
+def _coverage_ratio(lat: float, lng: float, coverage: list[tuple[float, float, float]]) -> float | None:
+    """Smallest (distance / footprint radius) over every frame this video
+    covered; None if this spot was never within any frame's footprint."""
+    best = None
+    for flat, flng, radius in coverage:
+        if radius <= 0:
+            continue
+        r = haversine(lat, lng, flat, flng) / radius
+        if r <= 1.0 and (best is None or r < best):
+            best = r
+    return best
+
+
+def compare_with_history(job_id: str, source: str, job_start: float, coverage: list[tuple[float, float, float]],
+                          new_clusters: list[Cluster], match_radius_m: float = MINE_MATCH_RADIUS_M) -> dict | None:
+    """Compare this flight against mines recorded by earlier flights of the
+    same location (any whose spot this video's footprint covered).
+
+    Distinguishes three kinds of absence:
+      - still_visible: a new detection matches the mine's recorded position.
+      - self_destructed: not matched, but its self-destruct time had already
+        elapsed by now — an expected, confirmed absence.
+      - requires_verification / inconclusive: not matched and not yet due to
+        self-destruct, i.e. a visual absence only. "inconclusive" is used
+        when this video's view of that spot was marginal (near the edge of
+        the frame's footprint) rather than a clear, central view.
+
+    Returns None when this video's flight path didn't cover any previously
+    recorded mine (nothing to compare), otherwise a summary dict.
+    """
+    if not coverage:
+        return None
+    now = time.time()
+    with db.tx() as c:
+        history = c.execute("SELECT * FROM mine_reports WHERE created_at < ? ORDER BY id", (job_start,)).fetchall()
+        if not history:
+            return None
+        cur = c.execute(
+            "INSERT INTO comparisons (job_id, source, created_at, new_count) VALUES (?, ?, ?, ?)",
+            (job_id, source, now, len(new_clusters)),
+        )
+        comparison_id = cur.lastrowid
+        counts = {"still_visible": 0, "self_destructed": 0, "requires_verification": 0, "inconclusive": 0}
+        for m in history:
+            ratio = _coverage_ratio(m["lat"], m["lng"], coverage)
+            if ratio is None:
+                continue  # this flight never looked here; nothing to say about it
+            match = min(
+                (cl for cl in new_clusters if haversine(m["lat"], m["lng"], cl.lat, cl.lng) <= match_radius_m),
+                key=lambda cl: haversine(m["lat"], m["lng"], cl.lat, cl.lng),
+                default=None,
+            )
+            if match is not None:
+                outcome = "still_visible"
+                c.execute("UPDATE mine_reports SET status = 'active', last_confirmed_at = ?, last_checked_at = ? WHERE id = ?",
+                          (now, now, m["id"]))
+            elif m["self_destruct_at"] is not None and m["self_destruct_at"] <= now:
+                outcome = "self_destructed"
+                c.execute("UPDATE mine_reports SET status = 'self_destructed', last_checked_at = ? WHERE id = ?", (now, m["id"]))
+            else:
+                outcome = "requires_verification" if ratio <= 0.6 else "inconclusive"
+                c.execute("UPDATE mine_reports SET status = 'not_detected', last_checked_at = ? WHERE id = ?", (now, m["id"]))
+            counts[outcome] += 1
+            c.execute(
+                """INSERT INTO comparison_items (comparison_id, mine_report_id, outcome, distance_m, coverage_ratio)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (comparison_id, m["id"], outcome,
+                 round(haversine(m["lat"], m["lng"], match.lat, match.lng), 1) if match else None, round(ratio, 3)),
+            )
+        considered = sum(counts.values())
+        if considered == 0:
+            c.execute("DELETE FROM comparisons WHERE id = ?", (comparison_id,))
+            return None
+    return {
+        "comparison_id": comparison_id, "considered": considered,
+        "still_visible": counts["still_visible"],
+        "no_longer_present": counts["self_destructed"] + counts["requires_verification"] + counts["inconclusive"],
+    }

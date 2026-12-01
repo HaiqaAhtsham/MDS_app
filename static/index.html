@@ -27,6 +27,9 @@
     <button data-view="routes" title="Route history">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
     </button>
+    <button data-view="mines" title="Mine reports">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></svg>
+    </button>
     <button data-view="settings" title="Settings">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
     </button>
@@ -227,6 +230,28 @@
         </div>
       </section>
 
+      <!-- Mine reports -->
+      <section class="view hidden" id="view-mines">
+        <div class="page wide">
+          <h2>Mine detection reports</h2>
+          <p class="small muted">Every mine a drone video detects gets its own permanent record here, kept even after its map pin expires. Uploading a later video of the same location (under <b>Drone video detection</b>) automatically compares it against these records and produces a comparison report below.</p>
+          <div class="card card-b" style="overflow:auto">
+            <table class="routes-table"><thead><tr>
+              <th>Serial</th><th>Category</th><th>Identification</th><th>Location</th><th>Status</th>
+              <th>Self-destruct</th><th>Last confirmed</th><th>Last checked</th>
+            </tr></thead><tbody id="mines"></tbody></table>
+          </div>
+
+          <h2 style="margin-top:22px">Comparison reports</h2>
+          <p class="small muted">Produced automatically each time an uploaded video's flight path covers mines recorded by an earlier video.</p>
+          <div class="card card-b" style="overflow:auto">
+            <table class="routes-table"><thead><tr>
+              <th>#</th><th>Date</th><th>Source video</th><th>Considered</th><th>Still visible</th><th>No longer present</th><th></th>
+            </tr></thead><tbody id="comparisons"></tbody></table>
+          </div>
+        </div>
+      </section>
+
       <!-- Documents -->
       <section class="view hidden" id="view-docs">
         <div class="page">
@@ -422,6 +447,15 @@
       <button class="btn primary">Set</button>
     </div>
   </form>
+</dialog>
+
+<dialog id="comparison-dialog" class="dlg wide">
+  <h3>Comparison report <span id="cmp-title" class="muted small"></span></h3>
+  <div id="cmp-body"></div>
+  <div class="dlg-actions">
+    <span class="spacer"></span>
+    <button type="button" class="btn" id="cmp-close">Close</button>
+  </div>
 </dialog>
 
 <div class="chat" id="chat">

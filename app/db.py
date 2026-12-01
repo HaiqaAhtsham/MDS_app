@@ -79,6 +79,40 @@ CREATE TABLE IF NOT EXISTS jobs (
     created_at REAL NOT NULL,
     created_by INTEGER
 );
+CREATE TABLE IF NOT EXISTS mine_reports (
+    id INTEGER PRIMARY KEY,
+    serial TEXT UNIQUE NOT NULL,
+    category TEXT NOT NULL,           -- e.g. ATM-1, APM-3: numbered per label
+    label TEXT NOT NULL,              -- ATM or APM
+    identification TEXT,              -- matched reference picture / model name
+    lat REAL NOT NULL, lng REAL NOT NULL,
+    score REAL, hits INTEGER NOT NULL DEFAULT 1,
+    source TEXT,                      -- video filename this mine was first detected from
+    crop TEXT,
+    created_at REAL NOT NULL,         -- first detected
+    self_destruct_at REAL,            -- scheduled self-destruct time, kept even after it passes
+    last_confirmed_at REAL,           -- last time this mine was actually re-detected
+    last_checked_at REAL,             -- last time a survey's flight path covered this location
+    marker_id INTEGER,                -- the live map marker, while it still exists (pre-expiry)
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'self_destructed', 'not_detected')),
+    created_by INTEGER
+);
+CREATE INDEX IF NOT EXISTS mine_reports_status ON mine_reports(status);
+CREATE TABLE IF NOT EXISTS comparisons (
+    id INTEGER PRIMARY KEY,
+    job_id TEXT,                      -- the detection job (new video) this comparison ran for
+    source TEXT,                      -- that video's filename
+    created_at REAL NOT NULL,
+    new_count INTEGER NOT NULL DEFAULT 0  -- newly detected mines in this same job
+);
+CREATE TABLE IF NOT EXISTS comparison_items (
+    id INTEGER PRIMARY KEY,
+    comparison_id INTEGER NOT NULL REFERENCES comparisons(id) ON DELETE CASCADE,
+    mine_report_id INTEGER NOT NULL REFERENCES mine_reports(id) ON DELETE CASCADE,
+    outcome TEXT NOT NULL CHECK (outcome IN ('still_visible', 'self_destructed', 'requires_verification', 'inconclusive')),
+    distance_m REAL,       -- distance to the matching new detection, when still_visible
+    coverage_ratio REAL    -- how centrally this video's flight path covered the location (0=centre, 1=edge)
+);
 """
 
 
@@ -101,6 +135,7 @@ MISSION_COLUMNS = {
 JOB_COLUMNS = {
     "best_score": "REAL", "best_time": "REAL", "best_size_px": "INTEGER", "best_crop": "TEXT",
     "frames_checked": "INTEGER", "frames_skipped": "INTEGER",
+    "comparison_id": "INTEGER",  # set when this job's flight covered mines from an earlier job
 }
 
 # Canister stock per type (handout p. 9: GBL-240 and GBL-243 are the two types in use).

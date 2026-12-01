@@ -80,6 +80,7 @@ function show(view) {
   if (view === "users") loadUsers();
   if (view === "docs") loadDocs();
   if (view === "routes") loadRoutes();
+  if (view === "mines") { loadMines(); loadComparisons(); }
 }
 $$(".rail button").forEach((b) => b.addEventListener("click", () => show(b.dataset.view)));
 $$("[data-goto]").forEach((b) => b.addEventListener("click", () => show(b.dataset.goto)));
@@ -1330,6 +1331,63 @@ async function loadRoutes() {
     <td>${r.loaded_240} / ${r.loaded_243}</td></tr>`).join("")
     || '<tr><td colspan="13" class="muted">No routes started yet.</td></tr>';
 }
+
+// ------------------------------------------------------- mine reports
+
+const MINE_STATUS_BADGE = { active: "ok", self_destructed: "muted", not_detected: "run" };
+const MINE_STATUS_TEXT = { active: "active", self_destructed: "self-destructed", not_detected: "not detected" };
+
+async function loadMines() {
+  const mines = await api("/api/mines").catch((e) => { toast(e.message, true); return []; });
+  $("#mines").innerHTML = mines.map((m) => `<tr>
+    <td class="small">${esc(m.serial)}</td>
+    <td>${esc(m.category)}</td>
+    <td class="small muted">${esc(m.identification || "–")}</td>
+    <td class="small">${m.lat.toFixed(6)}, ${m.lng.toFixed(6)}</td>
+    <td><span class="badge ${MINE_STATUS_BADGE[m.status] || ""}">${MINE_STATUS_TEXT[m.status] || esc(m.status)}</span></td>
+    <td class="small">${m.self_destruct_at ? fmtDate(m.self_destruct_at) : "–"}</td>
+    <td class="small">${m.last_confirmed_at ? fmtDate(m.last_confirmed_at) : "–"}</td>
+    <td class="small">${m.last_checked_at ? fmtDate(m.last_checked_at) : "–"}</td></tr>`).join("")
+    || '<tr><td colspan="8" class="muted">No mines detected yet.</td></tr>';
+}
+
+async function loadComparisons() {
+  const rows = await api("/api/comparisons").catch((e) => { toast(e.message, true); return []; });
+  $("#comparisons").innerHTML = rows.map((r) => `<tr>
+    <td>${r.id}</td>
+    <td class="small">${fmtDate(r.created_at)}</td>
+    <td class="small">${esc(r.source || "–")}</td>
+    <td>${r.considered}</td>
+    <td>${r.still_visible}</td>
+    <td>${r.considered - r.still_visible}</td>
+    <td><button class="btn sm" data-view-cmp="${r.id}">View</button></td></tr>`).join("")
+    || '<tr><td colspan="7" class="muted">No comparisons yet. Upload a video of a location already surveyed to produce one.</td></tr>';
+  $$("[data-view-cmp]").forEach((b) => b.addEventListener("click", () => openComparison(b.dataset.viewCmp)));
+}
+
+const CMP_GROUPS = [
+  ["still_visible", "Still visible"],
+  ["self_destructed", "No longer present — self-destructed"],
+  ["requires_verification", "No longer present — requires verification"],
+  ["inconclusive", "Inconclusive"],
+];
+
+async function openComparison(id) {
+  const r = await api(`/api/comparisons/${id}`).catch((e) => { toast(e.message, true); return null; });
+  if (!r) return;
+  $("#cmp-title").textContent = `#${r.id} · ${esc(r.source || "")} · ${fmtDate(r.created_at)}`;
+  $("#cmp-body").innerHTML = CMP_GROUPS.map(([key, title]) => {
+    const items = r[key] || [];
+    if (!items.length) return "";
+    return `<div class="cmp-group"><h4>${title} (${items.length})</h4>${items.map((it) => `
+      <div class="cmp-item">
+        <b>${esc(it.category)}</b> <span class="small muted">${esc(it.serial)} · ${it.lat.toFixed(6)}, ${it.lng.toFixed(6)}</span>
+        <div class="statement">${esc(it.statement)}</div>
+      </div>`).join("")}</div>`;
+  }).join("") || '<p class="muted small">No previously recorded mines fell within this flight’s coverage.</p>';
+  $("#comparison-dialog").showModal();
+}
+$("#cmp-close").addEventListener("click", () => $("#comparison-dialog").close());
 
 // ------------------------------------------------------------ users
 

@@ -9,6 +9,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
@@ -610,6 +611,95 @@ def get_job(job_id: str, user=User):
     if not row:
         raise HTTPException(404)
     return dict(row)
+
+
+# --------------------------------------------------------- mine reports
+
+
+@app.get("/api/mines")
+def list_mines(status: str | None = None, user=User):
+    with db.tx() as c:
+        if status:
+            rows = c.execute("SELECT * FROM mine_reports WHERE status = ? ORDER BY id DESC", (status,)).fetchall()
+        else:
+            rows = c.execute("SELECT * FROM mine_reports ORDER BY id DESC").fetchall()
+    return [dict(r) for r in rows]
+
+
+@app.get("/api/mines/{mine_id}")
+def get_mine(mine_id: int, user=User):
+    with db.tx() as c:
+        row = c.execute("SELECT * FROM mine_reports WHERE id = ?", (mine_id,)).fetchone()
+    if not row:
+        raise HTTPException(404)
+    return dict(row)
+
+
+# ----------------------------------------------------- comparison reports
+
+
+def _fmt_dt(ts: float | None) -> str:
+    return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M") if ts else "an unknown time"
+
+
+# A clear, honest statement per outcome. Absence is never claimed as
+# confirmed removal unless the self-destruct timer is the reason for it.
+_OUTCOME_TEXT = {
+    "still_visible": lambda m: f"{m['category']} ({m['serial']}) is still present at its last known location.",
+    "self_destructed": lambda m: (
+        f"{m['category']} ({m['serial']}) is no longer present at this location: its self-destruct time "
+        f"elapsed on {_fmt_dt(m['self_destruct_at'])}."
+    ),
+    "requires_verification": lambda m: (
+        f"{m['category']} ({m['serial']}) was not observed at its last known location during this survey. "
+        "This is a visual absence only; it is not confirmed as removed or destroyed. Requires further verification."
+    ),
+    "inconclusive": lambda m: (
+        f"{m['category']} ({m['serial']}) fell near the edge of this flight's coverage at its last known "
+        "location, so the result is inconclusive."
+    ),
+}
+
+
+@app.get("/api/comparisons")
+def list_comparisons(user=User):
+    with db.tx() as c:
+        rows = c.execute(
+            """SELECT cmp.*, (SELECT COUNT(*) FROM comparison_items i WHERE i.comparison_id = cmp.id) AS considered,
+               (SELECT COUNT(*) FROM comparison_items i WHERE i.comparison_id = cmp.id AND i.outcome = 'still_visible') AS still_visible
+               FROM comparisons cmp ORDER BY cmp.id DESC LIMIT 50"""
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+@app.get("/api/comparisons/{comparison_id}")
+def get_comparison(comparison_id: int, user=User):
+    with db.tx() as c:
+        comp = c.execute("SELECT * FROM comparisons WHERE id = ?", (comparison_id,)).fetchone()
+        if not comp:
+            raise HTTPException(404)
+        rows = c.execute(
+            """SELECT ci.outcome, ci.distance_m, ci.coverage_ratio, m.id AS mine_id, m.serial, m.category,
+                      m.label, m.identification, m.lat, m.lng, m.self_destruct_at, m.created_at AS mine_created_at
+               FROM comparison_items ci JOIN mine_reports m ON m.id = ci.mine_report_id
+               WHERE ci.comparison_id = ? ORDER BY ci.id""",
+            (comparison_id,),
+        ).fetchall()
+    items = [dict(r) for r in rows]
+    for it in items:
+        it["statement"] = _OUTCOME_TEXT[it["outcome"]](it)
+    groups = {k: [it for it in items if it["outcome"] == k]
+              for k in ("still_visible", "self_destructed", "requires_verification", "inconclusive")}
+    return {
+        **dict(comp),
+        "still_visible": groups["still_visible"],
+        "self_destructed": groups["self_destructed"],
+        "requires_verification": groups["requires_verification"],
+        "inconclusive": groups["inconclusive"],
+        # The clear "not present anymore" report: self-destructed (confirmed,
+        # expected) plus not-detected ones still pending human verification.
+        "no_longer_present": groups["self_destructed"] + groups["requires_verification"] + groups["inconclusive"],
+    }
 
 
 @app.get("/api/reference")
