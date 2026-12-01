@@ -598,6 +598,7 @@ async function simulate() {
   }
   if (!["approach", "laying"].includes(state.tracking.status)) await startMission();
   const from = [state.tracking.vehicle.lat, state.tracking.vehicle.lng];
+  if (!nav.route || nav.routeTo !== t.start.join(",")) await fetchRoute(from, t.start);
   const approachPath = nav.route ? nav.route.geometry : [from, t.start];
   const pts = [
     ...resample(approachPath, SIM_APPROACH_MS * SIM_TICK_S).map((p) => [p, SIM_APPROACH_MS]),
