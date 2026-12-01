@@ -635,6 +635,15 @@ def get_mine(mine_id: int, user=User):
     return dict(row)
 
 
+@app.delete("/api/mines/{mine_id}")
+def delete_mine(mine_id: int, admin=Admin):
+    with db.tx() as c:
+        cur = c.execute("DELETE FROM mine_reports WHERE id = ?", (mine_id,))
+    if cur.rowcount == 0:
+        raise HTTPException(404)
+    return {"ok": True}
+
+
 # ----------------------------------------------------- comparison reports
 
 

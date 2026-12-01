@@ -175,3 +175,21 @@ def test_self_destructed_is_distinguished_from_visual_absence(client, app_env):
     assert "no longer present at this location" in comp["self_destructed"][0]["statement"]
     assert "self-destruct time elapsed" in comp["self_destructed"][0]["statement"]
     assert comp["requires_verification"] == [] and comp["inconclusive"] == []
+
+
+def test_delete_mine_report(client, app_env):
+    config.REFERENCE_DIR.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(config.REFERENCE_DIR / "object.png"), _object())
+
+    job = _upload(client, app_env, [(300, 200), (700, 380)])
+    assert job["markers"] == 2
+    mines = client.get("/api/mines").json()
+    assert len(mines) == 2
+
+    gone, kept = mines[0]["id"], mines[1]["id"]
+    assert client.delete(f"/api/mines/{gone}").status_code == 200
+    assert client.get(f"/api/mines/{gone}").status_code == 404
+    assert client.delete(f"/api/mines/{gone}").status_code == 404  # already gone
+
+    remaining = client.get("/api/mines").json()
+    assert [m["id"] for m in remaining] == [kept]

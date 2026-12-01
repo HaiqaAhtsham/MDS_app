@@ -1339,6 +1339,7 @@ const MINE_STATUS_TEXT = { active: "active", self_destructed: "self-destructed",
 
 async function loadMines() {
   const mines = await api("/api/mines").catch((e) => { toast(e.message, true); return []; });
+  const admin = state.me?.role === "admin";
   $("#mines").innerHTML = mines.map((m) => `<tr>
     <td class="small">${esc(m.serial)}</td>
     <td>${esc(m.category)}</td>
@@ -1347,8 +1348,14 @@ async function loadMines() {
     <td><span class="badge ${MINE_STATUS_BADGE[m.status] || ""}">${MINE_STATUS_TEXT[m.status] || esc(m.status)}</span></td>
     <td class="small">${m.self_destruct_at ? fmtDate(m.self_destruct_at) : "–"}</td>
     <td class="small">${m.last_confirmed_at ? fmtDate(m.last_confirmed_at) : "–"}</td>
-    <td class="small">${m.last_checked_at ? fmtDate(m.last_checked_at) : "–"}</td></tr>`).join("")
-    || '<tr><td colspan="8" class="muted">No mines detected yet.</td></tr>';
+    <td class="small">${m.last_checked_at ? fmtDate(m.last_checked_at) : "–"}</td>
+    <td>${admin ? `<button class="btn sm danger" data-del-mine="${m.id}">Delete</button>` : ""}</td></tr>`).join("")
+    || '<tr><td colspan="9" class="muted">No mines detected yet.</td></tr>';
+  $$("[data-del-mine]").forEach((b) => b.addEventListener("click", async () => {
+    if (!confirm("Delete this mine detection report? This cannot be undone.")) return;
+    await api(`/api/mines/${b.dataset.delMine}`, { method: "DELETE" }).catch((e) => toast(e.message, true));
+    loadMines();
+  }));
 }
 
 async function loadComparisons() {
