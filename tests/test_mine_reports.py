@@ -193,3 +193,20 @@ def test_delete_mine_report(client, app_env):
 
     remaining = client.get("/api/mines").json()
     assert [m["id"] for m in remaining] == [kept]
+
+
+def test_delete_comparison_report(client, app_env):
+    config.REFERENCE_DIR.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(config.REFERENCE_DIR / "object.png"), _object())
+
+    first = _upload(client, app_env, [(300, 200), (700, 380)])
+    assert first["markers"] == 2
+    second = _upload(client, app_env, [(300, 200)])
+    comparison_id = second["comparison_id"]
+    assert comparison_id is not None
+    assert any(r["id"] == comparison_id for r in client.get("/api/comparisons").json())
+
+    assert client.delete(f"/api/comparisons/{comparison_id}").status_code == 200
+    assert client.get(f"/api/comparisons/{comparison_id}").status_code == 404
+    assert client.delete(f"/api/comparisons/{comparison_id}").status_code == 404  # already gone
+    assert not any(r["id"] == comparison_id for r in client.get("/api/comparisons").json())

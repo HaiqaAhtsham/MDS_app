@@ -711,6 +711,15 @@ def get_comparison(comparison_id: int, user=User):
     }
 
 
+@app.delete("/api/comparisons/{comparison_id}")
+def delete_comparison(comparison_id: int, admin=Admin):
+    with db.tx() as c:
+        cur = c.execute("DELETE FROM comparisons WHERE id = ?", (comparison_id,))
+    if cur.rowcount == 0:
+        raise HTTPException(404)
+    return {"ok": True}
+
+
 @app.get("/api/reference")
 def list_reference(user=User):
     if not config.REFERENCE_DIR.exists():

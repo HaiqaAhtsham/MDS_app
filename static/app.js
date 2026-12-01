@@ -1360,6 +1360,7 @@ async function loadMines() {
 
 async function loadComparisons() {
   const rows = await api("/api/comparisons").catch((e) => { toast(e.message, true); return []; });
+  const admin = state.me?.role === "admin";
   $("#comparisons").innerHTML = rows.map((r) => `<tr>
     <td>${r.id}</td>
     <td class="small">${fmtDate(r.created_at)}</td>
@@ -1367,9 +1368,15 @@ async function loadComparisons() {
     <td>${r.considered}</td>
     <td>${r.still_visible}</td>
     <td>${r.considered - r.still_visible}</td>
-    <td><button class="btn sm" data-view-cmp="${r.id}">View</button></td></tr>`).join("")
+    <td><button class="btn sm" data-view-cmp="${r.id}">View</button>
+      ${admin ? `<button class="btn sm danger" data-del-cmp="${r.id}">Delete</button>` : ""}</td></tr>`).join("")
     || '<tr><td colspan="7" class="muted">No comparisons yet. Upload a video of a location already surveyed to produce one.</td></tr>';
   $$("[data-view-cmp]").forEach((b) => b.addEventListener("click", () => openComparison(b.dataset.viewCmp)));
+  $$("[data-del-cmp]").forEach((b) => b.addEventListener("click", async () => {
+    if (!confirm("Delete this comparison report? This cannot be undone.")) return;
+    await api(`/api/comparisons/${b.dataset.delCmp}`, { method: "DELETE" }).catch((e) => toast(e.message, true));
+    loadComparisons();
+  }));
 }
 
 const CMP_GROUPS = [
