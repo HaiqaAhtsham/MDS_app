@@ -70,6 +70,32 @@ def _upload(client, tmp_path, positions, label="ATM", min_hits=2):
     return job
 
 
+def test_distinct_nearby_mines_in_one_job_stay_distinct(client, app_env):
+    """Regression: two clusters close together (but kept separate by
+    clustering) must not collapse into one mine report just because they
+    are within the cross-flight match radius of each other."""
+    from app.geo import from_local
+
+    base = (33.6, 73.0)
+    p1 = from_local(*base, 0, 0)
+    p2 = from_local(*base, 4, 0)  # > cluster merge_radius_m (3 m), < match radius used across flights
+    clusters = [
+        detection.Cluster(lat=p1[0], lng=p1[1], score=0.9, hits=2, crop=None, label="ATM", ref="a.png"),
+        detection.Cluster(lat=p2[0], lng=p2[1], score=0.9, hits=2, crop=None, label="ATM", ref="a.png"),
+    ]
+    result = detection.save_markers(clusters, source="test.mp4", user_id=None, job_start=time.time() - 5)
+    assert result["saved"] == 2
+
+    from app import db
+
+    with db.tx() as c:
+        rows = [dict(r) for r in c.execute("SELECT serial, category, lat, lng FROM mine_reports")]
+    assert len(rows) == 2
+    assert rows[0]["lat"] != rows[1]["lat"] or rows[0]["lng"] != rows[1]["lng"]
+    assert {r["category"] for r in rows} == {"ATM-1", "ATM-2"}
+    assert len({r["serial"] for r in rows}) == 2
+
+
 def test_mine_report_fields(client, app_env):
     config.REFERENCE_DIR.mkdir(parents=True, exist_ok=True)
     cv2.imwrite(str(config.REFERENCE_DIR / "object.png"), _object())

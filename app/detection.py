@@ -376,7 +376,7 @@ def run_job(job_id: str, video: Path, srt_path: Path | None, opts: Options, user
             )
 
         clusters = [c for c in cluster(points, opts.merge_radius_m) if c.hits >= opts.min_hits]
-        result = save_markers(clusters, source=video.name, user_id=user_id)
+        result = save_markers(clusters, source=video.name, user_id=user_id, job_start=job_start)
         saved = result["saved"]
         comparison = compare_with_history(job_id, video.name, job_start, coverage, clusters)
         best = stats["best"]
@@ -465,23 +465,32 @@ def _next_category(c, label: str) -> str:
     return f"{label}-{n}"
 
 
-def _find_known_mine(c, lat: float, lng: float) -> dict | None:
-    """An existing mine report near (lat, lng) that isn't already confirmed
-    self-destructed, i.e. the same physical mine re-detected by a later
-    flight rather than a new one."""
-    rows = c.execute("SELECT * FROM mine_reports WHERE status != 'self_destructed'").fetchall()
+def _find_known_mine(c, lat: float, lng: float, job_start: float) -> dict | None:
+    """An existing mine report from an *earlier* job, near (lat, lng), that
+    isn't already confirmed self-destructed: the same physical mine
+    re-detected by a later flight rather than a new one.
+
+    Only ever looks at mines recorded before this job started, never at
+    rows this same job has already inserted for its own other clusters.
+    Clustering (merge_radius_m) is what decides which hits in one video are
+    the same object; two clusters it kept separate must always become two
+    distinct reports, however close together they are.
+    """
+    rows = c.execute(
+        "SELECT * FROM mine_reports WHERE status != 'self_destructed' AND created_at < ?", (job_start,)
+    ).fetchall()
     best = min((dict(r) for r in rows), key=lambda m: haversine(lat, lng, m["lat"], m["lng"]), default=None)
     if best and haversine(lat, lng, best["lat"], best["lng"]) <= MINE_MATCH_RADIUS_M:
         return best
     return None
 
 
-def save_markers(clusters: list[Cluster], source: str, user_id: int | None) -> dict:
+def save_markers(clusters: list[Cluster], source: str, user_id: int | None, job_start: float) -> dict:
     """Insert a live map marker (expires at the self-destruct time) for each
-    cluster. A cluster that matches an already-known mine updates that
-    mine's permanent report (one record per physical mine, however many
-    flights re-detect it); otherwise a new report is created with its own
-    serial number and category."""
+    cluster. A cluster that matches a mine already known from an earlier
+    job updates that mine's permanent report (one record per physical
+    mine, however many flights re-detect it); otherwise a new report is
+    created with its own serial number and category."""
     sd_hours = float(db.get_setting("sd_hours", str(config.DEFAULT_SD_HOURS)))
     now = time.time()
     reports = []
@@ -499,7 +508,7 @@ def save_markers(clusters: list[Cluster], source: str, user_id: int | None) -> d
             )
             marker_id = cur.lastrowid
 
-            known = _find_known_mine(c, cl.lat, cl.lng)
+            known = _find_known_mine(c, cl.lat, cl.lng, job_start)
             if known:
                 c.execute(
                     """UPDATE mine_reports SET lat = ?, lng = ?, score = ?, hits = ?, source = ?, crop = ?,
